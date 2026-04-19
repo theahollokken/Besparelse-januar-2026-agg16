@@ -1,0 +1,137 @@
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+
+# ── Konstanter ──────────────────────────────────────────
+rho = 1.2
+cp = 1005
+dt_h = 5 / 60
+
+# ── Last inn data ────────────────────────────────────────
+df_agg = pd.read_csv(
+    "/home/jovyan/Bachelor/aggregat.csv",
+    sep=",",
+    encoding="latin-1"
+)
+
+df_ute = pd.read_csv(
+    "/home/jovyan/Bachelor/Januar/UteTempJanuar.csv",
+    sep=";",
+    encoding="latin-1",
+    low_memory=False
+)
+
+# ── Bruk kun ønsket antall rader ────────────────────────
+df_agg = df_agg.iloc[:8065].copy()
+df_ute = df_ute.iloc[:8065].copy()
+
+# ── Rydd kolonnenavn ────────────────────────────────────
+df_agg.columns = df_agg.columns.str.strip()
+df_ute.columns = df_ute.columns.str.strip()
+
+# ── Tid ─────────────────────────────────────────────────
+tid = pd.to_datetime(df_agg.iloc[:, 0], errors="coerce")
+
+# ── Relevante kolonner ───────────────────────────────────
+# Tilluft
+RF430 = pd.to_numeric(df_agg.iloc[:, 2], errors="coerce")   # m³/h
+RT430 = pd.to_numeric(df_agg.iloc[:, 10], errors="coerce")  # tillufttemp
+
+# Utetemp: bytt komma til punktum før konvertering
+T_ute = pd.to_numeric(
+    df_ute["Lufttemperatur"].astype(str).str.replace(",", ".", regex=False),
+    errors="coerce"
+)
+
+# Avtrekk
+RF530 = pd.to_numeric(df_agg.iloc[:, 4], errors="coerce")   # m³/h
+RT530 = pd.to_numeric(df_agg.iloc[:, 12], errors="coerce")  # avtrekk før gjenvinning
+RT540 = pd.to_numeric(df_agg.iloc[:, 13], errors="coerce")  # avtrekk etter gjenvinning
+
+# ── Sjekker ──────────────────────────────────────────────
+print("Kolonner i df_ute:")
+print(df_ute.columns.tolist())
+print(df_ute.head())
+
+print("\nAntall rader i aggregatfil:", len(df_agg))
+print("Antall rader i utefil:", len(df_ute))
+print("Antall NaN i T_ute:", T_ute.isna().sum())
+
+# ── Hvileperiode: 15:00–07:00 ───────────────────────────
+hvile_mask = (tid.dt.hour >= 15) | (tid.dt.hour < 7)
+
+# ── Finn dagens gjennomsnittlige differanse i hvileperioden ──
+deltaV_hvile = (RF430 - RF530).loc[hvile_mask].mean()
+
+print(f"\nGjennomsnittlig differanse i hvileperioden (tilluft - avtrekk): {deltaV_hvile:.1f} m³/h")
+
+# ── Nytt scenario ───────────────────────────────────────
+RF430_ny = RF430.copy()
+RF530_ny = RF530.copy()
+
+# Sett ny tilluft om natten til 3900 m³/h
+RF430_ny.loc[hvile_mask] = 3900
+
+# Behold samme differanse som i dagens hviledrift
+RF530_ny.loc[hvile_mask] = 3900 - deltaV_hvile
+
+# Sikkerhetssjekk: avtrekk må ikke bli negativt
+RF530_ny = RF530_ny.clip(lower=0)
+
+# ── Beregning original tilluft ──────────────────────────
+q_t_orig = RF430 / 3600
+dT_t = RT430 - T_ute
+P_t_orig_kW = q_t_orig * rho * cp * dT_t / 1000
+E_t_orig_kWh = P_t_orig_kW * dt_h
+
+# ── Beregning nytt scenario tilluft ─────────────────────
+q_t_ny = RF430_ny / 3600
+P_t_ny_kW = q_t_ny * rho * cp * dT_t / 1000
+E_t_ny_kWh = P_t_ny_kW * dt_h
+
+# ── Beregning original avtrekk ──────────────────────────
+q_a_orig = RF530 / 3600
+dT_a = RT530 - RT540
+P_a_orig_kW = q_a_orig * rho * cp * dT_a / 1000
+E_a_orig_kWh = P_a_orig_kW * dt_h
+
+# ── Beregning nytt scenario avtrekk ─────────────────────
+q_a_ny = RF530_ny / 3600
+P_a_ny_kW = q_a_ny * rho * cp * dT_a / 1000
+E_a_ny_kWh = P_a_ny_kW * dt_h
+
+# ── Lagre i dataframe ───────────────────────────────────
+df_agg["RF430_original"] = RF430
+df_agg["RF430_ny"] = RF430_ny
+df_agg["RF530_original"] = RF530
+df_agg["RF530_ny"] = RF530_ny
+
+df_agg["T_ute"] = T_ute
+
+df_agg["P_tilluft_original_kW"] = P_t_orig_kW
+df_agg["P_tilluft_ny_kW"] = P_t_ny_kW
+df_agg["E_tilluft_original_kWh"] = E_t_orig_kWh
+df_agg["E_tilluft_ny_kWh"] = E_t_ny_kWh
+
+df_agg["P_avtrekk_original_kW"] = P_a_orig_kW
+df_agg["P_avtrekk_ny_kW"] = P_a_ny_kW
+df_agg["E_avtrekk_original_kWh"] = E_a_orig_kWh
+df_agg["E_avtrekk_ny_kWh"] = E_a_ny_kWh
+
+# ── Resultater ──────────────────────────────────────────
+print("\n--- TILLUFT ---")
+print(f"Original energi: {E_t_orig_kWh.sum():.1f} kWh")
+print(f"Ny energi:       {E_t_ny_kWh.sum():.1f} kWh")
+print(f"Besparelse:      {E_t_orig_kWh.sum() - E_t_ny_kWh.sum():.1f} kWh")
+print(f"Relativ endring: {(1 - E_t_ny_kWh.sum()/E_t_orig_kWh.sum())*100:.2f} %")
+
+print("\n--- AVTREKK ---")
+print(f"Original energi: {E_a_orig_kWh.sum():.1f} kWh")
+print(f"Ny energi:       {E_a_ny_kWh.sum():.1f} kWh")
+print(f"Besparelse:      {E_a_orig_kWh.sum() - E_a_ny_kWh.sum():.1f} kWh")
+print(f"Relativ endring: {(1 - E_a_ny_kWh.sum()/E_a_orig_kWh.sum())*100:.2f} %")
+
+print("\n--- NY HVILEDRIFT ---")
+print(f"Ny tilluft i hvileperioden: 3900 m³/h")
+print(f"Nytt avtrekk i hvileperioden: {3900 - deltaV_hvile:.1f} m³/h")
+print(f"Beholdt differanse: {deltaV_hvile:.1f} m³/h")
